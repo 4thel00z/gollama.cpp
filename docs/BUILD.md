@@ -64,7 +64,7 @@ The fastest way to build gollama.cpp:
 
 ```bash
 # Clone the repository
-git clone https://github.com/dianlight/gollama.cpp
+git clone https://github.com/4thel00z/gollama.cpp
 cd gollama.cpp
 
 # Build Go bindings (libraries are downloaded automatically)
@@ -79,7 +79,7 @@ make test
 ### 1. Clone and Setup
 
 ```bash
-git clone https://github.com/dianlight/gollama.cpp
+git clone https://github.com/4thel00z/gollama.cpp
 cd gollama.cpp
 
 # Download Go dependencies

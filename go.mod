@@ -1,4 +1,4 @@
-module github.com/dianlight/gollama.cpp
+module github.com/4thel00z/gollama.cpp
 
 go 1.21
 

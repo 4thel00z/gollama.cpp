@@ -1,8 +1,8 @@
 # Gollama.cpp
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/dianlight/gollama.cpp.svg)](https://pkg.go.dev/github.com/dianlight/gollama.cpp)
+[![Go Reference](https://pkg.go.dev/badge/github.com/4thel00z/gollama.cpp.svg)](https://pkg.go.dev/github.com/4thel00z/gollama.cpp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Release](https://img.shields.io/github/v/release/ltarantino/gollama.cpp.svg)](https://github.com/dianlight/gollama.cpp/releases)
+[![Release](https://img.shields.io/github/v/release/ltarantino/gollama.cpp.svg)](https://github.com/4thel00z/gollama.cpp/releases)
 
 A high-performance Go binding for [llama.cpp](https://github.com/ggml-org/llama.cpp) using [purego](https://github.com/ebitengine/purego) for cross-platform compatibility without CGO.
 
@@ -58,7 +58,7 @@ Our platform abstraction layer uses Go build tags to provide:
 ## Installation
 
 ```bash
-go get github.com/dianlight/gollama.cpp
+go get github.com/4thel00z/gollama.cpp
 ```
 
 The Go module automatically downloads pre-built llama.cpp libraries from the official [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) releases on first use. No manual compilation required!
@@ -102,7 +102,7 @@ import (
     "fmt"
     "log"
 
-    "github.com/dianlight/gollama.cpp"
+    "github.com/4thel00z/gollama.cpp"
 )
 
 func main() {
@@ -256,7 +256,7 @@ Downloaded libraries are cached in:
 
 ```bash
 # Clone and build
-git clone https://github.com/dianlight/gollama.cpp
+git clone https://github.com/4thel00z/gollama.cpp
 cd gollama.cpp
 
 # Build for current platform
@@ -302,7 +302,7 @@ For example: `v1.0.0-llamacpp.b6076` uses llama.cpp build b6076.
 
 ## Documentation
 
-- [API Reference](https://pkg.go.dev/github.com/dianlight/gollama.cpp)
+- [API Reference](https://pkg.go.dev/github.com/4thel00z/gollama.cpp)
 - [Examples](./examples/)
 - [Build Guide](./docs/BUILD.md)
 - [GPU Setup](./docs/GPU.md)
@@ -337,5 +337,5 @@ This license is compatible with llama.cpp's MIT license.
 
 ## Support
 
-- [Issues](https://github.com/dianlight/gollama.cpp/issues) - Bug reports and feature requests
-- [Discussions](https://github.com/dianlight/gollama.cpp/discussions) - Questions and community support
+- [Issues](https://github.com/4thel00z/gollama.cpp/issues) - Bug reports and feature requests
+- [Discussions](https://github.com/4thel00z/gollama.cpp/discussions) - Questions and community support

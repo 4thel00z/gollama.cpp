@@ -22,7 +22,7 @@ package main
 
 import (
     "fmt"
-    "github.com/dianlight/gollama.cpp"
+    "github.com/4thel00z/gollama.cpp"
 )
 
 func main() {

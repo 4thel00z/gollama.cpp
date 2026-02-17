@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/dianlight/gollama.cpp"
+	"github.com/4thel00z/gollama.cpp"
 )
 
 // DraftSequence represents a draft sequence for speculative decoding

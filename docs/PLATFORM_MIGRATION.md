@@ -42,7 +42,7 @@ make clone-llamacpp
 
 ```go
 // Automatic download on first use
-import "github.com/dianlight/gollama.cpp"
+import "github.com/4thel00z/gollama.cpp"
 
 func main() {
     // Library downloads automatically on first LoadLibrary() call

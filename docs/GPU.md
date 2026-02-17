@@ -189,7 +189,7 @@ make download-libs
 Control how many model layers are offloaded to GPU:
 
 ```go
-import "github.com/dianlight/gollama.cpp"
+import "github.com/4thel00z/gollama.cpp"
 
 // Configure GPU offloading
 params := gollama.Context_default_params()
@@ -307,7 +307,7 @@ package main
 
 import (
     "fmt"
-    "github.com/dianlight/gollama.cpp"
+    "github.com/4thel00z/gollama.cpp"
 )
 
 func main() {

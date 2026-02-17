@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	gollama "github.com/dianlight/gollama.cpp"
+	gollama "github.com/4thel00z/gollama.cpp"
 )
 
 // secureRandFloat32 generates a cryptographically secure random float32 in [0, 1)

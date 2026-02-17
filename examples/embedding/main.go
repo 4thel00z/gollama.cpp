@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/dianlight/gollama.cpp"
+	"github.com/4thel00z/gollama.cpp"
 )
 
 // splitLines splits a string into lines based on a separator

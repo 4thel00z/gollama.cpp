@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unsafe"
 
-	gollama "github.com/dianlight/gollama.cpp"
+	gollama "github.com/4thel00z/gollama.cpp"
 )
 
 // Chunk represents a text chunk with metadata and embedding

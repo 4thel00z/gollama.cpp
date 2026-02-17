@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dianlight/gollama.cpp"
+	"github.com/4thel00z/gollama.cpp"
 )
 
 // EvalCallbackData simulates the callback data structure from the C++ example

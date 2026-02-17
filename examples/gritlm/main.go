@@ -7,7 +7,7 @@ import (
 	"os"
 	"unsafe"
 
-	gollama "github.com/dianlight/gollama.cpp"
+	gollama "github.com/4thel00z/gollama.cpp"
 )
 
 const embeddingInstruction = "<|embed|>"
