@@ -30,11 +30,8 @@ package gollama
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -43,9 +40,9 @@ import (
 // Version information
 const (
 	// Version is the gollama.cpp version
-	Version = "0.2.3"
+	Version = "0.1.0"
 	// LlamaCppBuild is the llama.cpp build number this version is based on
-	LlamaCppBuild = "b6862"
+	LlamaCppBuild = "b6076"
 	// FullVersion combines both version numbers
 	FullVersion = "v" + Version + "-llamacpp." + LlamaCppBuild
 )
@@ -198,43 +195,6 @@ const (
 	LLAMA_SPLIT_MODE_ROW   LlamaSplitMode = 2
 )
 
-type LlamaGpuBackend int32
-
-const (
-	LLAMA_GPU_BACKEND_NONE   LlamaGpuBackend = 0
-	LLAMA_GPU_BACKEND_CPU    LlamaGpuBackend = 1
-	LLAMA_GPU_BACKEND_CUDA   LlamaGpuBackend = 2
-	LLAMA_GPU_BACKEND_METAL  LlamaGpuBackend = 3
-	LLAMA_GPU_BACKEND_HIP    LlamaGpuBackend = 4
-	LLAMA_GPU_BACKEND_VULKAN LlamaGpuBackend = 5
-	LLAMA_GPU_BACKEND_OPENCL LlamaGpuBackend = 6
-	LLAMA_GPU_BACKEND_SYCL   LlamaGpuBackend = 7
-)
-
-// String returns the string representation of the GPU backend
-func (b LlamaGpuBackend) String() string {
-	switch b {
-	case LLAMA_GPU_BACKEND_NONE:
-		return "None"
-	case LLAMA_GPU_BACKEND_CPU:
-		return "CPU"
-	case LLAMA_GPU_BACKEND_CUDA:
-		return "CUDA"
-	case LLAMA_GPU_BACKEND_METAL:
-		return "Metal"
-	case LLAMA_GPU_BACKEND_HIP:
-		return "HIP"
-	case LLAMA_GPU_BACKEND_VULKAN:
-		return "Vulkan"
-	case LLAMA_GPU_BACKEND_OPENCL:
-		return "OpenCL"
-	case LLAMA_GPU_BACKEND_SYCL:
-		return "SYCL"
-	default:
-		return "Unknown"
-	}
-}
-
 // Opaque types (represented as pointers)
 type LlamaModel uintptr
 type LlamaContext uintptr
@@ -286,7 +246,6 @@ type LlamaModelParams struct {
 
 // Context parameters
 type LlamaContextParams struct {
-	Seed              uint32               // RNG seed, -1 for random
 	NCtx              uint32               // text context, 0 = from model
 	NBatch            uint32               // logical maximum batch size
 	NUbatch           uint32               // physical maximum batch size
@@ -310,7 +269,6 @@ type LlamaContextParams struct {
 	TypeV             int32                // data type for V cache
 	AbortCallback     uintptr              // abort callback
 	AbortCallbackData uintptr              // user data for abort callback
-	Logits            uint8                // whether to compute and return logits (bool as uint8)
 	Embeddings        uint8                // whether to compute and return embeddings (bool as uint8)
 	Offload_kqv       uint8                // whether to offload K, Q, V to GPU (bool as uint8)
 	FlashAttn         uint8                // whether to use flash attention (bool as uint8)
@@ -414,6 +372,7 @@ var (
 	llamaGetLogitsIth     func(ctx LlamaContext, i int32) *float32
 	llamaGetEmbeddings    func(ctx LlamaContext) *float32
 	llamaGetEmbeddingsIth func(ctx LlamaContext, i int32) *float32
+	llamaGetEmbeddingsSeq func(ctx LlamaContext, seqId LlamaSeqId) *float32
 	llamaSetCausalAttn    func(ctx LlamaContext, causal bool) int32
 	llamaSetEmbeddings    func(ctx LlamaContext, embeddings bool)
 	llamaMemoryClear      func(memory LlamaMemory, reset bool) bool
@@ -431,12 +390,12 @@ var (
 	llamaSamplerReset              func(smpl LlamaSampler)
 
 	// Built-in samplers
-	llamaSamplerInitGreedy func() LlamaSampler
-	llamaSamplerInitDist   func(seed uint32) LlamaSampler
-	// llamaSamplerInitSoftmax func() LlamaSampler  // Function doesn't exist in b6862
-	llamaSamplerInitTopK func(k int32) LlamaSampler
-	llamaSamplerInitTopP func(p float32, minKeep uint64) LlamaSampler
-	llamaSamplerInitMinP func(p float32, minKeep uint64) LlamaSampler
+	llamaSamplerInitGreedy  func() LlamaSampler
+	llamaSamplerInitDist    func(seed uint32) LlamaSampler
+	llamaSamplerInitSoftmax func() LlamaSampler
+	llamaSamplerInitTopK    func(k int32) LlamaSampler
+	llamaSamplerInitTopP    func(p float32, minKeep uint64) LlamaSampler
+	llamaSamplerInitMinP    func(p float32, minKeep uint64) LlamaSampler
 	// llamaSamplerInitTailFree   func(z float32, minKeep uint64) LlamaSampler  // Function doesn't exist
 	llamaSamplerInitTypical    func(p float32, minKeep uint64) LlamaSampler
 	llamaSamplerInitTemp       func(temp float32) LlamaSampler
@@ -453,7 +412,16 @@ var (
 	llamaTimeUs             func() int64
 	llamaPrintSystemInfo    func() *byte
 
-	// KV cache functions (deprecated functions removed in b6862)
+	// KV cache functions
+	llamaKvCacheClear   func(ctx LlamaContext)
+	llamaKvCacheSeqRm   func(ctx LlamaContext, seqId LlamaSeqId, p0 LlamaPos, p1 LlamaPos) bool
+	llamaKvCacheSeqCp   func(ctx LlamaContext, seqIdSrc LlamaSeqId, seqIdDst LlamaSeqId, p0 LlamaPos, p1 LlamaPos)
+	llamaKvCacheSeqKeep func(ctx LlamaContext, seqId LlamaSeqId)
+	llamaKvCacheSeqAdd  func(ctx LlamaContext, seqId LlamaSeqId, p0 LlamaPos, p1 LlamaPos, delta LlamaPos)
+	llamaKvCacheSeqDiv  func(ctx LlamaContext, seqId LlamaSeqId, p0 LlamaPos, p1 LlamaPos, d int32)
+	// llamaKvCacheSeqPos  func(ctx LlamaContext, seqId LlamaSeqId, p0 LlamaPos, p1 LlamaPos, delta LlamaPos)  // Function doesn't exist
+	llamaKvCacheDefrag func(ctx LlamaContext)
+	llamaKvCacheUpdate func(ctx LlamaContext)
 
 	// State functions
 	llamaStateGetSize  func(ctx LlamaContext) uint64
@@ -462,7 +430,7 @@ var (
 	llamaStateLoadFile func(ctx LlamaContext, pathSession *byte, tokensOut *LlamaToken, nTokenCapacity uint64, nTokenCountOut *uint64) bool
 	llamaStateSaveFile func(ctx LlamaContext, pathSession *byte, tokens *LlamaToken, nTokenCount uint64) bool
 
-	// Performance functions - These may not exist in this llama.cpp version - moved to ROADMAP "wait for llama.cpp" section
+	// Performance functions - These may not exist in this llama.cpp version
 	// llamaGetTimings   func(ctx LlamaContext) uintptr
 	// llamaPrintTimings func(ctx LlamaContext)
 	// llamaResetTimings func(ctx LlamaContext)
@@ -483,7 +451,7 @@ func getLibraryPath() (string, error) {
 		return "", fmt.Errorf("unsupported architecture: %s on %s", goarch, goos)
 	}
 
-	// Start with standard search paths
+	// Try to find the library in the current directory, parent directory, or system path
 	candidates := []string{
 		libName,                         // Current directory
 		"libs/darwin_arm64/" + libName,  // macOS
@@ -497,60 +465,6 @@ func getLibraryPath() (string, error) {
 		"/usr/local/lib/" + libName,     // System library path
 		"/usr/lib/" + libName,           // Common system library path
 		"/lib/" + libName,               // Another common system library path
-	}
-
-	// Add cache directory paths
-	// Determine cache directory using the same logic as downloader
-	var cacheDir string
-	if globalConfig != nil && globalConfig.CacheDir != "" {
-		cacheDir = globalConfig.CacheDir
-	} else if envCacheDir := os.Getenv("GOLLAMA_CACHE_DIR"); envCacheDir != "" {
-		cacheDir = filepath.Join(envCacheDir, "libs")
-	} else {
-		userCacheDir, err := os.UserCacheDir()
-		if err == nil {
-			cacheDir = filepath.Join(userCacheDir, "gollama", "libs")
-		} else {
-			cacheDir = filepath.Join(os.TempDir(), "gollama", "libs")
-		}
-	}
-
-	// Try to find library in cache directory subdirectories
-	if cacheDir != "" {
-		entries, err := os.ReadDir(cacheDir)
-		if err == nil {
-			for _, entry := range entries {
-				if entry.IsDir() {
-					// Check for library in build/bin subdirectory (standard structure)
-					cachePath := filepath.Join(cacheDir, entry.Name(), "build", "bin", libName)
-					candidates = append(candidates, cachePath)
-					// Check for library in bin subdirectory
-					cachePath = filepath.Join(cacheDir, entry.Name(), "bin", libName)
-					candidates = append(candidates, cachePath)
-					// Also check directly in subdirectory
-					cachePath = filepath.Join(cacheDir, entry.Name(), libName)
-					candidates = append(candidates, cachePath)
-
-					// Check nested subdirectories (e.g., embedded/linux_amd64_b6862/)
-					subEntries, subErr := os.ReadDir(filepath.Join(cacheDir, entry.Name()))
-					if subErr == nil {
-						for _, subEntry := range subEntries {
-							if subEntry.IsDir() {
-								// Check for library in nested subdirectory
-								nestedPath := filepath.Join(cacheDir, entry.Name(), subEntry.Name(), libName)
-								candidates = append(candidates, nestedPath)
-								// Also check build/bin in nested subdirectory
-								nestedPath = filepath.Join(cacheDir, entry.Name(), subEntry.Name(), "build", "bin", libName)
-								candidates = append(candidates, nestedPath)
-								// Also check bin in nested subdirectory
-								nestedPath = filepath.Join(cacheDir, entry.Name(), subEntry.Name(), "bin", libName)
-								candidates = append(candidates, nestedPath)
-							}
-						}
-					}
-				}
-			}
-		}
 	}
 
 	for _, candidate := range candidates {
@@ -586,7 +500,14 @@ func loadLibrary() error {
 	// Use platform-specific library loading
 	handle, err := loadLibraryPlatform(libPath)
 	if err != nil {
-		return fmt.Errorf("failed to load library %s: %w", libPath, err)
+		// Local load failed — try auto-download via the loader (pinned release)
+		if loaderErr := globalLoader.LoadLibraryWithVersion(LlamaCppBuild); loaderErr != nil {
+			return fmt.Errorf("failed to load library %s: %w (auto-download also failed: %v)", libPath, err, loaderErr)
+		}
+		handle = globalLoader.GetHandle()
+		if handle == 0 {
+			return fmt.Errorf("failed to load library %s: %w", libPath, err)
+		}
 	}
 
 	libHandle = handle
@@ -601,206 +522,141 @@ func loadLibrary() error {
 	return nil
 }
 
-// unloadLibrary unloads the library and resets global state
-// This is called by Cleanup() and is important for tests to avoid stale state
-func unloadLibrary() error {
-	libMutex.Lock()
-	defer libMutex.Unlock()
-
-	if !isLoaded {
-		return nil
-	}
-
-	// Close library handle (platform-specific behavior)
-	if libHandle != 0 {
-		if runtime.GOOS == "darwin" {
-			// Only call dlclose on Darwin where it's more stable
-			_ = closeLibraryPlatform(libHandle) // Ignore error during cleanup
-		}
-		// On Windows and Linux, we skip dlclose to avoid potential crashes
-		// but we still clear the handle and state
-
-		// Clear the sibling DLL handles registry (no-op on Unix platforms)
-		clearLoadedDllHandles()
-	}
-
-	// Reset all global state
-	libHandle = 0
-	isLoaded = false
-
-	// Don't need to nil out function pointers as they'll be re-registered on next load
-	// but the isLoaded check will prevent them from being called when nil
-
-	return nil
-}
-
 // registerFunctions registers all llama.cpp function pointers
 func registerFunctions() error {
-	// Track failed registrations
-	var failedRegistrations []string
+	// Backend functions
+	registerLibFunc(&llamaBackendInit, libHandle, "llama_backend_init")
+	registerLibFunc(&llamaBackendFree, libHandle, "llama_backend_free")
+	registerLibFunc(&llamaLogSet, libHandle, "llama_log_set")
 
-	// Helper to track failed registrations
-	trackRegister := func(fptr interface{}, fname string) {
-		registerLibFunc(fptr, libHandle, fname)
-		// Check if registration was successful by verifying the pointer was set
-		if ptr, ok := fptr.(*uintptr); ok && *ptr == 0 {
-			failedRegistrations = append(failedRegistrations, fname)
-		}
-	}
-
-	// Backend functions (critical)
-	trackRegister(&llamaBackendInit, "llama_backend_init")
-	trackRegister(&llamaBackendFree, "llama_backend_free")
-	trackRegister(&llamaLogSet, "llama_log_set")
-
-	// Model functions - Register struct functions only on Darwin (purego limitation)
-	// On other platforms, FFI handles struct parameters/returns directly
+	// Model functions - Skip functions that use structs on non-Darwin platforms
 	if runtime.GOOS == "darwin" {
-		trackRegister(&llamaModelDefaultParams, "llama_model_default_params")
-		trackRegister(&llamaContextDefaultParams, "llama_context_default_params")
-		trackRegister(&llamaSamplerChainDefaultParams, "llama_sampler_chain_default_params")
-		trackRegister(&llamaModelLoadFromFile, "llama_model_load_from_file")
-		trackRegister(&llamaModelLoadFromSplits, "llama_model_load_from_splits")
-		trackRegister(&llamaInitFromModel, "llama_init_from_model")
+		registerLibFunc(&llamaModelDefaultParams, libHandle, "llama_model_default_params")
+		registerLibFunc(&llamaContextDefaultParams, libHandle, "llama_context_default_params")
+		registerLibFunc(&llamaSamplerChainDefaultParams, libHandle, "llama_sampler_chain_default_params")
+		registerLibFunc(&llamaModelLoadFromFile, libHandle, "llama_model_load_from_file")
+		registerLibFunc(&llamaModelLoadFromSplits, libHandle, "llama_model_load_from_splits")
+		registerLibFunc(&llamaInitFromModel, libHandle, "llama_init_from_model")
 	}
-	trackRegister(&llamaModelSaveToFile, "llama_model_save_to_file")
-	trackRegister(&llamaModelFree, "llama_model_free")
+	registerLibFunc(&llamaModelSaveToFile, libHandle, "llama_model_save_to_file")
+	registerLibFunc(&llamaModelFree, libHandle, "llama_model_free")
 
 	// Context functions
-	trackRegister(&llamaFree, "llama_free")
+	registerLibFunc(&llamaFree, libHandle, "llama_free")
 
 	// Model info functions
-	trackRegister(&llamaModelNCtxTrain, "llama_model_n_ctx_train")
-	trackRegister(&llamaModelNEmbd, "llama_model_n_embd")
-	trackRegister(&llamaModelNLayer, "llama_model_n_layer")
-	trackRegister(&llamaModelNHead, "llama_model_n_head")
-	trackRegister(&llamaModelNHeadKv, "llama_model_n_head_kv")
-	trackRegister(&llamaModelVocabType, "llama_vocab_type")
-	trackRegister(&llamaModelRopeType, "llama_model_rope_type")
+	registerLibFunc(&llamaModelNCtxTrain, libHandle, "llama_model_n_ctx_train")
+	registerLibFunc(&llamaModelNEmbd, libHandle, "llama_model_n_embd")
+	registerLibFunc(&llamaModelNLayer, libHandle, "llama_model_n_layer")
+	registerLibFunc(&llamaModelNHead, libHandle, "llama_model_n_head")
+	registerLibFunc(&llamaModelNHeadKv, libHandle, "llama_model_n_head_kv")
+	registerLibFunc(&llamaModelVocabType, libHandle, "llama_vocab_type")
+	registerLibFunc(&llamaModelRopeType, libHandle, "llama_model_rope_type")
 
 	// Context info functions
-	trackRegister(&llamaNCtx, "llama_n_ctx")
-	trackRegister(&llamaNBatch, "llama_n_batch")
-	trackRegister(&llamaNUbatch, "llama_n_ubatch")
-	trackRegister(&llamaNSeqMax, "llama_n_seq_max")
-	trackRegister(&llamaPoolingType, "llama_pooling_type")
-	trackRegister(&llamaGetModel, "llama_get_model")
+	registerLibFunc(&llamaNCtx, libHandle, "llama_n_ctx")
+	registerLibFunc(&llamaNBatch, libHandle, "llama_n_batch")
+	registerLibFunc(&llamaNUbatch, libHandle, "llama_n_ubatch")
+	registerLibFunc(&llamaNSeqMax, libHandle, "llama_n_seq_max")
+	registerLibFunc(&llamaPoolingType, libHandle, "llama_pooling_type")
+	registerLibFunc(&llamaGetModel, libHandle, "llama_get_model")
 
 	// Tokenization functions
-	trackRegister(&llamaTokenize, "llama_tokenize")
-	trackRegister(&llamaTokenToPiece, "llama_token_to_piece")
-	trackRegister(&llamaDetokenize, "llama_detokenize")
-	trackRegister(&llamaVocabGetText, "llama_vocab_get_text")
+	registerLibFunc(&llamaTokenize, libHandle, "llama_tokenize")
+	registerLibFunc(&llamaTokenToPiece, libHandle, "llama_token_to_piece")
+	registerLibFunc(&llamaDetokenize, libHandle, "llama_detokenize")
+	registerLibFunc(&llamaVocabGetText, libHandle, "llama_vocab_get_text")
 
 	// Vocab functions
-	trackRegister(&llamaModelGetVocab, "llama_model_get_vocab")
-	trackRegister(&llamaVocabNTokens, "llama_vocab_n_tokens")
-	trackRegister(&llamaVocabBos, "llama_vocab_bos")
-	trackRegister(&llamaVocabEos, "llama_vocab_eos")
-	trackRegister(&llamaVocabEot, "llama_vocab_eot")
-	trackRegister(&llamaVocabNl, "llama_vocab_nl")
-	trackRegister(&llamaVocabPad, "llama_vocab_pad")
+	registerLibFunc(&llamaModelGetVocab, libHandle, "llama_model_get_vocab")
+	registerLibFunc(&llamaVocabNTokens, libHandle, "llama_vocab_n_tokens")
+	registerLibFunc(&llamaVocabBos, libHandle, "llama_vocab_bos")
+	registerLibFunc(&llamaVocabEos, libHandle, "llama_vocab_eos")
+	registerLibFunc(&llamaVocabEot, libHandle, "llama_vocab_eot")
+	registerLibFunc(&llamaVocabNl, libHandle, "llama_vocab_nl")
+	registerLibFunc(&llamaVocabPad, libHandle, "llama_vocab_pad")
 
-	// Batch functions - Register struct functions only on Darwin (purego limitation)
-	// On other platforms, FFI handles struct parameters/returns directly
+	// Batch functions - Skip functions that use structs on non-Darwin platforms
 	if runtime.GOOS == "darwin" {
-		trackRegister(&llamaBatchInit, "llama_batch_init")
-		trackRegister(&llamaBatchGetOne, "llama_batch_get_one")
-		trackRegister(&llamaBatchFree, "llama_batch_free")
+		registerLibFunc(&llamaBatchInit, libHandle, "llama_batch_init")
+		registerLibFunc(&llamaBatchGetOne, libHandle, "llama_batch_get_one")
+		registerLibFunc(&llamaBatchFree, libHandle, "llama_batch_free")
 	}
 
-	// Decode functions - Register struct functions only on Darwin (purego limitation)
-	// On other platforms, FFI handles struct parameters/returns directly
+	// Decode functions - Skip functions that use structs on non-Darwin platforms
 	if runtime.GOOS == "darwin" {
-		trackRegister(&llamaDecode, "llama_decode")
-		trackRegister(&llamaEncode, "llama_encode")
+		registerLibFunc(&llamaDecode, libHandle, "llama_decode")
+		registerLibFunc(&llamaEncode, libHandle, "llama_encode")
 	}
 
 	// Logits and embeddings
-	trackRegister(&llamaGetLogits, "llama_get_logits")
-	trackRegister(&llamaGetLogitsIth, "llama_get_logits_ith")
-	trackRegister(&llamaGetEmbeddings, "llama_get_embeddings")
-	trackRegister(&llamaGetEmbeddingsIth, "llama_get_embeddings_ith")
-	trackRegister(&llamaSetCausalAttn, "llama_set_causal_attn")
-	trackRegister(&llamaSetEmbeddings, "llama_set_embeddings")
-	trackRegister(&llamaMemoryClear, "llama_memory_clear")
-	trackRegister(&llamaGetMemory, "llama_get_memory")
+	registerLibFunc(&llamaGetLogits, libHandle, "llama_get_logits")
+	registerLibFunc(&llamaGetLogitsIth, libHandle, "llama_get_logits_ith")
+	registerLibFunc(&llamaGetEmbeddings, libHandle, "llama_get_embeddings")
+	registerLibFunc(&llamaGetEmbeddingsIth, libHandle, "llama_get_embeddings_ith")
+	registerLibFunc(&llamaGetEmbeddingsSeq, libHandle, "llama_get_embeddings_seq")
+	registerLibFunc(&llamaSetCausalAttn, libHandle, "llama_set_causal_attn")
+	registerLibFunc(&llamaSetEmbeddings, libHandle, "llama_set_embeddings")
+	registerLibFunc(&llamaMemoryClear, libHandle, "llama_memory_clear")
+	registerLibFunc(&llamaGetMemory, libHandle, "llama_get_memory")
 
-	// Sampling functions - Register struct functions only on Darwin (purego limitation)
-	// On other platforms, FFI handles struct parameters/returns directly
+	// Sampling functions - Skip functions that use structs on non-Darwin platforms
 	if runtime.GOOS == "darwin" {
-		trackRegister(&llamaSamplerChainInit, "llama_sampler_chain_init")
+		registerLibFunc(&llamaSamplerChainInit, libHandle, "llama_sampler_chain_init")
 	}
-	trackRegister(&llamaSamplerChainAdd, "llama_sampler_chain_add")
-	trackRegister(&llamaSamplerChainGet, "llama_sampler_chain_get")
-	trackRegister(&llamaSamplerChainN, "llama_sampler_chain_n")
-	trackRegister(&llamaSamplerChainFree, "llama_sampler_free")
-	trackRegister(&llamaSamplerSample, "llama_sampler_sample")
-	trackRegister(&llamaSamplerAccept, "llama_sampler_accept")
-	trackRegister(&llamaSamplerReset, "llama_sampler_reset")
+	registerLibFunc(&llamaSamplerChainAdd, libHandle, "llama_sampler_chain_add")
+	registerLibFunc(&llamaSamplerChainGet, libHandle, "llama_sampler_chain_get")
+	registerLibFunc(&llamaSamplerChainN, libHandle, "llama_sampler_chain_n")
+	registerLibFunc(&llamaSamplerChainFree, libHandle, "llama_sampler_free")
+	registerLibFunc(&llamaSamplerSample, libHandle, "llama_sampler_sample")
+	registerLibFunc(&llamaSamplerAccept, libHandle, "llama_sampler_accept")
+	registerLibFunc(&llamaSamplerReset, libHandle, "llama_sampler_reset")
 
 	// Built-in samplers
-	trackRegister(&llamaSamplerInitGreedy, "llama_sampler_init_greedy")
-	trackRegister(&llamaSamplerInitDist, "llama_sampler_init_dist")
-	// registerLibFunc(&llamaSamplerInitSoftmax, libHandle, "llama_sampler_init_softmax")  // Function doesn't exist in b6862
-	trackRegister(&llamaSamplerInitTopK, "llama_sampler_init_top_k")
-	trackRegister(&llamaSamplerInitTopP, "llama_sampler_init_top_p")
-	trackRegister(&llamaSamplerInitMinP, "llama_sampler_init_min_p")
+	registerLibFunc(&llamaSamplerInitGreedy, libHandle, "llama_sampler_init_greedy")
+	registerLibFunc(&llamaSamplerInitDist, libHandle, "llama_sampler_init_dist")
+	registerLibFunc(&llamaSamplerInitSoftmax, libHandle, "llama_sampler_init_softmax")
+	registerLibFunc(&llamaSamplerInitTopK, libHandle, "llama_sampler_init_top_k")
+	registerLibFunc(&llamaSamplerInitTopP, libHandle, "llama_sampler_init_top_p")
+	registerLibFunc(&llamaSamplerInitMinP, libHandle, "llama_sampler_init_min_p")
 	// registerLibFunc(&llamaSamplerInitTailFree, libHandle, "llama_sampler_init_tail_free")  // Function doesn't exist
-	trackRegister(&llamaSamplerInitTypical, "llama_sampler_init_typical")
-	trackRegister(&llamaSamplerInitTemp, "llama_sampler_init_temp")
-	trackRegister(&llamaSamplerInitTempExt, "llama_sampler_init_temp_ext")
-	trackRegister(&llamaSamplerInitMirostat, "llama_sampler_init_mirostat")
-	trackRegister(&llamaSamplerInitMirostatV2, "llama_sampler_init_mirostat_v2")
+	registerLibFunc(&llamaSamplerInitTypical, libHandle, "llama_sampler_init_typical")
+	registerLibFunc(&llamaSamplerInitTemp, libHandle, "llama_sampler_init_temp")
+	registerLibFunc(&llamaSamplerInitTempExt, libHandle, "llama_sampler_init_temp_ext")
+	registerLibFunc(&llamaSamplerInitMirostat, libHandle, "llama_sampler_init_mirostat")
+	registerLibFunc(&llamaSamplerInitMirostatV2, libHandle, "llama_sampler_init_mirostat_v2")
 
 	// Utility functions
-	trackRegister(&llamaMaxDevices, "llama_max_devices")
-	trackRegister(&llamaSupportsMmap, "llama_supports_mmap")
-	trackRegister(&llamaSupportsMlock, "llama_supports_mlock")
-	trackRegister(&llamaSupportsGpuOffload, "llama_supports_gpu_offload")
-	trackRegister(&llamaSupportsRpc, "llama_supports_rpc")
-	trackRegister(&llamaTimeUs, "llama_time_us")
-	trackRegister(&llamaPrintSystemInfo, "llama_print_system_info")
+	registerLibFunc(&llamaMaxDevices, libHandle, "llama_max_devices")
+	registerLibFunc(&llamaSupportsMmap, libHandle, "llama_supports_mmap")
+	registerLibFunc(&llamaSupportsMlock, libHandle, "llama_supports_mlock")
+	registerLibFunc(&llamaSupportsGpuOffload, libHandle, "llama_supports_gpu_offload")
+	registerLibFunc(&llamaSupportsRpc, libHandle, "llama_supports_rpc")
+	registerLibFunc(&llamaTimeUs, libHandle, "llama_time_us")
+	registerLibFunc(&llamaPrintSystemInfo, libHandle, "llama_print_system_info")
 
 	// KV cache functions
-	// KV cache functions - deprecated/removed in b6862
-	// registerLibFunc(&llamaKvCacheClear, libHandle, "llama_kv_cache_clear")
-	// registerLibFunc(&llamaKvCacheSeqRm, libHandle, "llama_kv_cache_seq_rm")
-	// registerLibFunc(&llamaKvCacheSeqCp, libHandle, "llama_kv_cache_seq_cp")
-	// registerLibFunc(&llamaKvCacheSeqKeep, libHandle, "llama_kv_cache_seq_keep")
-	// registerLibFunc(&llamaKvCacheSeqAdd, libHandle, "llama_kv_cache_seq_add")
-	// registerLibFunc(&llamaKvCacheSeqDiv, libHandle, "llama_kv_cache_seq_div")
-	// registerLibFunc(&llamaKvCacheSeqPos, libHandle, "llama_kv_cache_seq_pos")  // Might not exist
-	// registerLibFunc(&llamaKvCacheDefrag, libHandle, "llama_kv_cache_defrag")
-	// registerLibFunc(&llamaKvCacheUpdate, libHandle, "llama_kv_cache_update")
+	registerLibFunc(&llamaKvCacheClear, libHandle, "llama_kv_self_clear")
+	registerLibFunc(&llamaKvCacheSeqRm, libHandle, "llama_kv_self_seq_rm")
+	registerLibFunc(&llamaKvCacheSeqCp, libHandle, "llama_kv_self_seq_cp")
+	registerLibFunc(&llamaKvCacheSeqKeep, libHandle, "llama_kv_self_seq_keep")
+	registerLibFunc(&llamaKvCacheSeqAdd, libHandle, "llama_kv_self_seq_add")
+	registerLibFunc(&llamaKvCacheSeqDiv, libHandle, "llama_kv_self_seq_div")
+	// registerLibFunc(&llamaKvCacheSeqPos, libHandle, "llama_kv_self_seq_pos")  // Might not exist
+	registerLibFunc(&llamaKvCacheDefrag, libHandle, "llama_kv_self_defrag")
+	registerLibFunc(&llamaKvCacheUpdate, libHandle, "llama_kv_self_update")
 
 	// State functions
-	trackRegister(&llamaStateGetSize, "llama_state_get_size")
-	trackRegister(&llamaStateGetData, "llama_state_get_data")
-	trackRegister(&llamaStateSetData, "llama_state_set_data")
-	trackRegister(&llamaStateLoadFile, "llama_state_load_file")
-	trackRegister(&llamaStateSaveFile, "llama_state_save_file")
+	registerLibFunc(&llamaStateGetSize, libHandle, "llama_state_get_size")
+	registerLibFunc(&llamaStateGetData, libHandle, "llama_state_get_data")
+	registerLibFunc(&llamaStateSetData, libHandle, "llama_state_set_data")
+	registerLibFunc(&llamaStateLoadFile, libHandle, "llama_state_load_file")
+	registerLibFunc(&llamaStateSaveFile, libHandle, "llama_state_save_file")
 
-	// Performance functions - These may not exist in this llama.cpp version - moved to ROADMAP "wait for llama.cpp" section
+	// Performance functions - These may not exist in this llama.cpp version
 	// registerLibFunc(&llamaGetTimings, libHandle, "llama_get_timings")
 	// registerLibFunc(&llamaPrintTimings, libHandle, "llama_print_timings")
 	// registerLibFunc(&llamaResetTimings, libHandle, "llama_reset_timings")
-
-	// Register GGML functions
-	if err := registerGgmlFunctions(); err != nil {
-		return fmt.Errorf("failed to register GGML functions: %w", err)
-	}
-
-	// Report failed registrations
-	if len(failedRegistrations) > 0 {
-		// Use structured logging for failed registrations. Keep list for easier debugging.
-		slog.Warn("function(s) failed to register", "count", len(failedRegistrations), "functions", failedRegistrations)
-		// Don't fail if only a few functions couldn't be registered
-		// Check critical functions explicitly
-		if llamaBackendInit == nil {
-			return fmt.Errorf("critical function llama_backend_init failed to register - library may be incompatible or corrupted")
-		}
-	}
 
 	return nil
 }
@@ -817,46 +673,6 @@ func ensureLoaded() error {
 	return loadLibrary()
 }
 
-// getLibraryDiagnostics returns detailed diagnostic information about library loading
-func getLibraryDiagnostics() string {
-	var diag string
-
-	diag += fmt.Sprintf("  - Library loaded: %v\n", isLoaded)
-	diag += fmt.Sprintf("  - Library handle: 0x%x\n", libHandle)
-	diag += fmt.Sprintf("  - Platform: %s/%s\n", runtime.GOOS, runtime.GOARCH)
-
-	// Check if loader has information
-	if globalLoader != nil {
-		diag += "  - Loader initialized: true\n"
-		diag += fmt.Sprintf("  - Loader library path: %s\n", globalLoader.llamaLibPath)
-		diag += fmt.Sprintf("  - Loader root path: %s\n", globalLoader.rootLibPath)
-		diag += fmt.Sprintf("  - Loader extension: %s\n", globalLoader.extensionSuffix)
-	} else {
-		diag += "  - Loader initialized: false\n"
-	}
-
-	// Check critical function pointers
-	diag += "  - Critical function status:\n"
-	diag += fmt.Sprintf("    - llama_backend_init: %v\n", llamaBackendInit != nil)
-	diag += fmt.Sprintf("    - llama_backend_free: %v\n", llamaBackendFree != nil)
-	diag += fmt.Sprintf("    - llama_model_load_from_file: %v\n", llamaModelLoadFromFile != nil)
-	diag += fmt.Sprintf("    - llama_tokenize: %v\n", llamaTokenize != nil)
-
-	// Try to get library path for verification
-	if libPath, err := getLibraryPath(); err == nil {
-		diag += fmt.Sprintf("  - Expected library path: %s\n", libPath)
-		if _, statErr := os.Stat(libPath); statErr == nil {
-			diag += "  - Library file exists: true\n"
-		} else {
-			diag += fmt.Sprintf("  - Library file exists: false (%v)\n", statErr)
-		}
-	} else {
-		diag += fmt.Sprintf("  - Failed to get library path: %v\n", err)
-	}
-
-	return diag
-}
-
 // Public API functions
 
 // Backend_init initializes the llama + ggml backend
@@ -864,41 +680,38 @@ func Backend_init() error {
 	if err := ensureLoaded(); err != nil {
 		return err
 	}
-	if llamaBackendInit == nil {
-		// Provide detailed diagnostic information
-		diagnostics := getLibraryDiagnostics()
-		return fmt.Errorf("llama_backend_init function not available - library may not be loaded correctly.\n"+
-			"Diagnostics:\n%s", diagnostics)
-	}
 	llamaBackendInit()
 	return nil
 }
 
 // Backend_free frees the llama + ggml backend
 func Backend_free() {
-	if isLoaded && llamaBackendFree != nil {
+	if isLoaded {
 		llamaBackendFree()
 	}
 }
 
+// Log_disable silences all llama.cpp log output by installing a no-op callback.
+func Log_disable() error {
+	if err := ensureLoaded(); err != nil {
+		return err
+	}
+	cb := newCallbackFn(func(level int32, text *byte, userData uintptr) {})
+	llamaLogSet(cb, 0)
+	return nil
+}
+
 // Model_default_params returns default model parameters
 func Model_default_params() LlamaModelParams {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, fallback to defaults
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if params, err := ffiModelDefaultParams(); err == nil {
-			return params
-		}
+	if err := ensureLoaded(); err != nil {
+		panic(err) // In a real implementation, handle this better
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaModelDefaultParams != nil && isLoaded {
+	if runtime.GOOS == "darwin" {
 		return llamaModelDefaultParams()
 	}
 
-	// Last resort: return hardcoded defaults
+	// For non-Darwin platforms, return a default struct since we can't call the C function
 	return LlamaModelParams{
 		NGpuLayers:   0,
 		SplitMode:    LLAMA_SPLIT_MODE_NONE,
@@ -912,24 +725,16 @@ func Model_default_params() LlamaModelParams {
 
 // Context_default_params returns default context parameters
 func Context_default_params() LlamaContextParams {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, fallback to defaults
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if params, err := ffiContextDefaultParams(); err == nil {
-			return params
-		}
+	if err := ensureLoaded(); err != nil {
+		panic(err)
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaContextDefaultParams != nil && isLoaded {
+	if runtime.GOOS == "darwin" {
 		return llamaContextDefaultParams()
 	}
 
-	// Last resort: return hardcoded defaults
+	// For non-Darwin platforms, return a default struct
 	return LlamaContextParams{
-		Seed:            LLAMA_DEFAULT_SEED,
 		NCtx:            0, // Auto-detect from model
 		NBatch:          2048,
 		NUbatch:         512,
@@ -940,7 +745,6 @@ func Context_default_params() LlamaContextParams {
 		PoolingType:     LLAMA_POOLING_TYPE_UNSPECIFIED,
 		AttentionType:   LLAMA_ATTENTION_TYPE_CAUSAL,
 		DefragThold:     -1.0, // Disabled by default
-		Logits:          0,    // Disabled by default
 		Embeddings:      0,    // Disabled by default
 		Offload_kqv:     1,    // Enable by default
 		FlashAttn:       0,    // Disabled by default
@@ -950,22 +754,15 @@ func Context_default_params() LlamaContextParams {
 
 // Sampler_chain_default_params returns default sampler chain parameters
 func Sampler_chain_default_params() LlamaSamplerChainParams {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, fallback to defaults
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if params, err := ffiSamplerChainDefaultParams(); err == nil {
-			return params
-		}
+	if err := ensureLoaded(); err != nil {
+		panic(err)
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaSamplerChainDefaultParams != nil && isLoaded {
+	if runtime.GOOS == "darwin" {
 		return llamaSamplerChainDefaultParams()
 	}
 
-	// Last resort: return hardcoded defaults
+	// For non-Darwin platforms, return a default struct
 	return LlamaSamplerChainParams{
 		NoPerf: 0, // Enable performance measurement by default
 	}
@@ -977,28 +774,16 @@ func Model_load_from_file(pathModel string, params LlamaModelParams) (LlamaModel
 		return 0, err
 	}
 
-	// Check GGML backend initialized
-	if !isLoaded {
-		return 0, errors.New("llama.cpp library not loaded")
+	if runtime.GOOS != "darwin" {
+		return 0, errors.New("Model_load_from_file not yet implemented for non-Darwin platforms")
 	}
 
 	pathBytes := append([]byte(pathModel), 0) // null-terminate
-
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" {
-		model := llamaModelLoadFromFile((*byte)(unsafe.Pointer(&pathBytes[0])), params)
-		if model == 0 {
-			return 0, errors.New("failed to load model")
-		}
-		return model, nil
-	} else {
-		// Try FFI first (works on all platforms)
-		if model, err := ffiModelLoadFromFile((*byte)(unsafe.Pointer(&pathBytes[0])), params); err == nil {
-			return model, nil
-		} else {
-			return 0, err
-		}
+	model := llamaModelLoadFromFile((*byte)(unsafe.Pointer(&pathBytes[0])), params)
+	if model == 0 {
+		return 0, errors.New("failed to load model")
 	}
+	return model, nil
 }
 
 // Model_free frees a model
@@ -1030,6 +815,14 @@ func Get_embeddings_ith(ctx LlamaContext, i int32) *float32 {
 		return nil
 	}
 	return llamaGetEmbeddingsIth(ctx, i)
+}
+
+// Get_embeddings_seq returns the pooled embeddings for a given sequence ID
+func Get_embeddings_seq(ctx LlamaContext, seqId LlamaSeqId) *float32 {
+	if err := ensureLoaded(); err != nil {
+		return nil
+	}
+	return llamaGetEmbeddingsSeq(ctx, seqId)
 }
 
 // Set_causal_attn sets whether to use causal attention
@@ -1071,21 +864,15 @@ func Init_from_model(model LlamaModel, params LlamaContextParams) (LlamaContext,
 		return 0, err
 	}
 
-	// Try FFI first (works on all platforms)
-	if ctx, err := ffiInitFromModel(model, params); err == nil {
-		return ctx, nil
+	if runtime.GOOS != "darwin" {
+		return 0, errors.New("Init_from_model not yet implemented for non-Darwin platforms")
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaInitFromModel != nil {
-		ctx := llamaInitFromModel(model, params)
-		if ctx == 0 {
-			return 0, errors.New("failed to create context")
-		}
-		return ctx, nil
+	ctx := llamaInitFromModel(model, params)
+	if ctx == 0 {
+		return 0, errors.New("failed to create context")
 	}
-
-	return 0, errors.New("Init_from_model not available on this platform")
+	return ctx, nil
 }
 
 // Free frees a context
@@ -1184,55 +971,37 @@ func Token_to_piece(model LlamaModel, token LlamaToken, special bool) string {
 
 // Batch_init creates a new batch
 func Batch_init(nTokens, embd, nSeqMax int32) LlamaBatch {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, fallback to empty batch
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if batch, err := ffiBatchInit(nTokens, embd, nSeqMax); err == nil {
-			return batch
-		}
+	if err := ensureLoaded(); err != nil {
+		panic(err)
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaBatchInit != nil && isLoaded {
-		return llamaBatchInit(nTokens, embd, nSeqMax)
+	if runtime.GOOS != "darwin" {
+		// Return a zero-initialized batch for non-Darwin platforms
+		return LlamaBatch{}
 	}
 
-	// Last resort: return zero-initialized batch
-	return LlamaBatch{}
+	return llamaBatchInit(nTokens, embd, nSeqMax)
 }
 
 // Batch_get_one creates a batch from a single set of tokens
 func Batch_get_one(tokens []LlamaToken) LlamaBatch {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, fallback to empty batch
-
+	if err := ensureLoaded(); err != nil {
+		panic(err)
+	}
 	if len(tokens) == 0 {
+		return LlamaBatch{}
+	}
+
+	if runtime.GOOS != "darwin" {
+		// Return a zero-initialized batch for non-Darwin platforms
 		return LlamaBatch{}
 	}
 
 	tokensLen := len(tokens)
 	if tokensLen > math.MaxInt32 {
-		// Token count exceeds maximum supported size
-		// Return empty batch instead of panicking (safer than previous panic behavior)
-		return LlamaBatch{}
+		panic(fmt.Errorf("too many tokens: %d, maximum supported: %d", tokensLen, math.MaxInt32))
 	}
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if batch, err := ffiBatchGetOne(&tokens[0], int32(tokensLen)); err == nil {
-			return batch
-		}
-	}
-
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaBatchGetOne != nil && isLoaded {
-		return llamaBatchGetOne(&tokens[0], int32(tokensLen))
-	}
-
-	// Last resort: return zero-initialized batch
-	return LlamaBatch{}
+	return llamaBatchGetOne(&tokens[0], int32(tokensLen))
 }
 
 // Batch_free frees a batch
@@ -1253,50 +1022,32 @@ func Decode(ctx LlamaContext, batch LlamaBatch) error {
 		return err
 	}
 
-	// Try FFI first (works on all platforms)
-	if result, err := ffiDecode(ctx, batch); err == nil {
-		if result != 0 {
-			return fmt.Errorf("decode failed with code %d", result)
-		}
-		return nil
+	if runtime.GOOS != "darwin" {
+		return errors.New("Decode not yet implemented for non-Darwin platforms")
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaDecode != nil {
-		result := llamaDecode(ctx, batch)
-		if result != 0 {
-			return fmt.Errorf("decode failed with code %d", result)
-		}
-		return nil
+	result := llamaDecode(ctx, batch)
+	if result != 0 {
+		return fmt.Errorf("decode failed with code %d", result)
 	}
-
-	return errors.New("Decode not available on this platform")
+	return nil
 }
 
-// Encode encodes a batch
+// Encode encodes a batch (for non-causal / embedding models like BERT)
 func Encode(ctx LlamaContext, batch LlamaBatch) error {
 	if err := ensureLoaded(); err != nil {
 		return err
 	}
 
-	// Try FFI first (works on all platforms)
-	if result, err := ffiEncode(ctx, batch); err == nil {
-		if result != 0 {
-			return fmt.Errorf("encode failed with code %d", result)
-		}
-		return nil
+	if runtime.GOOS != "darwin" {
+		return errors.New("Encode not yet implemented for non-Darwin platforms")
 	}
 
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaEncode != nil {
-		result := llamaEncode(ctx, batch)
-		if result != 0 {
-			return fmt.Errorf("encode failed with code %d", result)
-		}
-		return nil
+	result := llamaEncode(ctx, batch)
+	if result != 0 {
+		return fmt.Errorf("encode failed with code %d", result)
 	}
-
-	return errors.New("Encode not available on this platform")
+	return nil
 }
 
 // Get_logits gets logits for all tokens
@@ -1398,27 +1149,6 @@ func Sampler_init_greedy() LlamaSampler {
 	return llamaSamplerInitGreedy()
 }
 
-// Sampler_chain_init creates a sampler chain
-func Sampler_chain_init(params LlamaSamplerChainParams) LlamaSampler {
-	// Try to load library if not already loaded
-	_ = ensureLoaded() // Ignore error, return 0 on failure
-
-	// Try FFI first (works on all platforms)
-	if isLoaded {
-		if sampler, err := ffiSamplerChainInit(params); err == nil {
-			return sampler
-		}
-	}
-
-	// Fallback to purego on Darwin
-	if runtime.GOOS == "darwin" && llamaSamplerChainInit != nil && isLoaded {
-		return llamaSamplerChainInit(params)
-	}
-
-	// Last resort: return null sampler
-	return 0
-}
-
 // Sampler_free frees a sampler
 func Sampler_free(sampler LlamaSampler) {
 	// The C library doesn't seem to have a direct sampler free function
@@ -1483,12 +1213,12 @@ func Max_devices() uint64 {
 	return llamaMaxDevices()
 }
 
-// Helper functions for platforms where struct returns aren't supported - moved to ROADMAP "wait for purego struct support" section
+// Helper functions for platforms where struct returns aren't supported
 func ModelDefaultParams() LlamaModelParams {
 	if runtime.GOOS == "darwin" && llamaModelDefaultParams != nil {
 		return llamaModelDefaultParams()
 	}
-	// Return default values for non-Darwin platforms - blocks ROADMAP "wait for purego struct support"
+	// Return default values for non-Darwin platforms
 	return LlamaModelParams{
 		NGpuLayers:    0,
 		SplitMode:     LLAMA_SPLIT_MODE_LAYER,
@@ -1505,9 +1235,8 @@ func ContextDefaultParams() LlamaContextParams {
 	if runtime.GOOS == "darwin" && llamaContextDefaultParams != nil {
 		return llamaContextDefaultParams()
 	}
-	// Return default values for non-Darwin platforms - blocks ROADMAP "wait for purego struct support"
+	// Return default values for non-Darwin platforms
 	return LlamaContextParams{
-		Seed:            LLAMA_DEFAULT_SEED,
 		NCtx:            0, // 0 = from model
 		NBatch:          2048,
 		NUbatch:         512,
@@ -1527,7 +1256,6 @@ func ContextDefaultParams() LlamaContextParams {
 		DefragThold:     -1.0,
 		TypeK:           -1,
 		TypeV:           -1,
-		Logits:          0,
 		Embeddings:      0,
 		Offload_kqv:     1,
 		FlashAttn:       0,
@@ -1539,44 +1267,8 @@ func SamplerChainDefaultParams() LlamaSamplerChainParams {
 	if runtime.GOOS == "darwin" && llamaSamplerChainDefaultParams != nil {
 		return llamaSamplerChainDefaultParams()
 	}
-	// Return default values for non-Darwin platforms - blocks ROADMAP "wait for purego struct support"
+	// Return default values for non-Darwin platforms
 	return LlamaSamplerChainParams{
 		NoPerf: 0,
 	}
-}
-
-// DetectGpuBackend detects the available GPU backend on the current system
-func DetectGpuBackend() LlamaGpuBackend {
-	// Check for GPU backends in priority order based on platform
-	switch runtime.GOOS {
-	case "darwin":
-		// On macOS, Metal is the primary GPU backend
-		return LLAMA_GPU_BACKEND_METAL
-	case "linux", "windows":
-		// Check for available GPU SDKs in priority order
-		if hasCommand("nvcc") {
-			return LLAMA_GPU_BACKEND_CUDA
-		}
-		if hasCommand("hipconfig") {
-			return LLAMA_GPU_BACKEND_HIP
-		}
-		if hasCommand("vulkaninfo") {
-			return LLAMA_GPU_BACKEND_VULKAN
-		}
-		if hasCommand("clinfo") {
-			return LLAMA_GPU_BACKEND_OPENCL
-		}
-		if hasCommand("sycl-ls") {
-			return LLAMA_GPU_BACKEND_SYCL
-		}
-		return LLAMA_GPU_BACKEND_CPU
-	default:
-		return LLAMA_GPU_BACKEND_CPU
-	}
-}
-
-// hasCommand checks if a command is available in PATH
-func hasCommand(command string) bool {
-	_, err := exec.LookPath(command)
-	return err == nil
 }
