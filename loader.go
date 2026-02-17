@@ -3,6 +3,7 @@ package gollama
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 )
@@ -43,38 +44,49 @@ func (l *LibraryLoader) LoadLibraryWithVersion(version string) error {
 		l.downloader = downloader
 	}
 
-	// Get the appropriate release
-	var release *ReleaseInfo
-	var err error
-
-	if version == "" {
-		release, err = l.downloader.GetLatestRelease()
-		if err != nil {
-			return fmt.Errorf("failed to get latest release: %w", err)
-		}
-	} else {
-		release, err = l.downloader.GetReleaseByTag(version)
-		if err != nil {
-			return fmt.Errorf("failed to get release %s: %w", version, err)
+	// If version is specified, try to find cached library first before hitting GitHub API
+	var extractedDir string
+	if version != "" {
+		if cached := l.tryLoadCachedLibrary(version); cached != "" {
+			extractedDir = cached
 		}
 	}
 
-	// Get platform-specific asset pattern
-	pattern, err := l.downloader.GetPlatformAssetPattern()
-	if err != nil {
-		return fmt.Errorf("failed to get platform pattern: %w", err)
-	}
+	// If not found in cache, download and extract
+	if extractedDir == "" {
+		// Get the appropriate release
+		var release *ReleaseInfo
+		var err error
 
-	// Find the appropriate asset
-	assetName, downloadURL, err := l.downloader.FindAssetByPattern(release, pattern)
-	if err != nil {
-		return fmt.Errorf("failed to find platform asset: %w", err)
-	}
+		if version == "" {
+			release, err = l.downloader.GetLatestRelease()
+			if err != nil {
+				return fmt.Errorf("failed to get latest release: %w", err)
+			}
+		} else {
+			release, err = l.downloader.GetReleaseByTag(version)
+			if err != nil {
+				return fmt.Errorf("failed to get release %s: %w", version, err)
+			}
+		}
 
-	// Download and extract the library
-	extractedDir, err := l.downloader.DownloadAndExtract(downloadURL, assetName)
-	if err != nil {
-		return fmt.Errorf("failed to download library: %w", err)
+		// Get platform-specific asset pattern
+		pattern, err := l.downloader.GetPlatformAssetPattern()
+		if err != nil {
+			return fmt.Errorf("failed to get platform pattern: %w", err)
+		}
+
+		// Find the appropriate asset
+		assetName, downloadURL, err := l.downloader.FindAssetByPattern(release, pattern)
+		if err != nil {
+			return fmt.Errorf("failed to find platform asset: %w", err)
+		}
+
+		// Download and extract the library
+		extractedDir, err = l.downloader.DownloadAndExtract(downloadURL, assetName)
+		if err != nil {
+			return fmt.Errorf("failed to download library: %w", err)
+		}
 	}
 
 	// Find the main library file
@@ -94,6 +106,45 @@ func (l *LibraryLoader) LoadLibraryWithVersion(version string) error {
 	l.loaded = true
 
 	return nil
+}
+
+// tryLoadCachedLibrary checks if a version is already cached and returns the path.
+// Mirrors the platform naming from GetPlatformAssetPattern without hitting the network.
+func (l *LibraryLoader) tryLoadCachedLibrary(version string) string {
+	if l.downloader == nil {
+		return ""
+	}
+
+	var arch string
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = "x64"
+	case "arm64":
+		arch = "arm64"
+	default:
+		return ""
+	}
+
+	var platform string
+	switch runtime.GOOS {
+	case "darwin":
+		platform = "macos-" + arch
+	case "linux":
+		platform = "ubuntu-" + arch
+	case "windows":
+		platform = "win-cpu-" + arch
+	default:
+		return ""
+	}
+
+	cacheDirName := fmt.Sprintf("llama-%s-bin-%s", version, platform)
+	cacheDir := filepath.Join(l.downloader.cacheDir, cacheDirName)
+
+	if l.downloader.isLibraryReady(cacheDir) {
+		return cacheDir
+	}
+
+	return ""
 }
 
 // UnloadLibrary unloads the library and cleans up resources
